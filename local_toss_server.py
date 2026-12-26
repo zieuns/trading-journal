@@ -1,0 +1,316 @@
+#!/usr/bin/env python3
+"""Loopback-only, read-only Toss Securities companion for zieuns/trading-journal."""
+import argparse
+import datetime as dt
+import getpass
+import json
+import os
+import re
+import stat
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HOST, PORT = "127.0.0.1", 18787
+ORIGIN = "https://zieuns.github.io"
+SITE = ORIGIN + "/trading-journal/"
+BASE = "https://openapi.tossinvest.com"
+CONFIG = Path.home() / ".config" / "trading-journal" / "toss.json"
+MARKETS = ("NASDAQ", "NYSE", "AMEX", "US_ETC")
+SYMBOL = re.compile(r"[A-Z0-9.\-]{1,20}")
+DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+LOCK = threading.RLock()
+
+
+class ApiError(Exception):
+    def __init__(self, code, status=502):
+        super().__init__(code)
+        self.code, self.status = code, status
+
+
+def symbol(value):
+    value = value.strip().upper()
+    if not SYMBOL.fullmatch(value):
+        raise ApiError("INVALID_SYMBOL", 400)
+    return value
+
+
+def config_read():
+    if CONFIG.is_symlink() or (CONFIG.exists() and not stat.S_ISREG(CONFIG.stat().st_mode)):
+        raise RuntimeError("설정 파일 경로가 올바르지 않습니다.")
+    if CONFIG.exists():
+        CONFIG.chmod(0o600)
+        data = json.loads(CONFIG.read_text(encoding="utf-8"))
+        if data.get("client_id") and data.get("client_secret"):
+            return data
+    return None
+
+
+def configure():
+    print("토스증권 API 설정 (비밀키는 입력 중 화면에 나타나지 않습니다)")
+    client_id = input("Client ID: ").strip()
+    secret = getpass.getpass("Client Secret: ").strip()
+    if not client_id or not secret:
+        raise RuntimeError("Client ID 및 Client Secret을 모두 입력해야 합니다.")
+    CONFIG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if CONFIG.is_symlink():
+        raise RuntimeError("설정 파일이 심볼릭 링크입니다.")
+    tmp = CONFIG.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"client_id": client_id, "client_secret": secret}, f)
+        os.replace(tmp, CONFIG)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+    print("설정이 맥북의 개인 설정 폴더에 저장되었습니다.")
+    return {"client_id": client_id, "client_secret": secret}
+
+
+class Toss:
+    def __init__(self, config):
+        self.config = config
+        self.token = None
+        self.expiry = 0
+        self.universe = None
+        self.universe_at = 0
+
+    def request(self, path, params=None, form=None, auth=None):
+        url = BASE + path
+        if params:
+            url += "?" + urllib.parse.urlencode(params)
+        headers = {"Accept": "application/json"}
+        data = None
+        if form:
+            data = urllib.parse.urlencode(form).encode()
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        if auth:
+            headers["Authorization"] = "Bearer " + auth
+        req = urllib.request.Request(url, data=data, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=20) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 401:
+                raise ApiError("AUTH_FAILED" if form else "TOKEN_EXPIRED", 401) from None
+            if exc.code == 403:
+                raise ApiError("IP_OR_PERMISSION", 403) from None
+            if exc.code == 429:
+                raise ApiError("RATE_LIMIT", 429) from None
+            if exc.code == 404:
+                raise ApiError("TICKER", 404) from None
+            raise ApiError("UPSTREAM_HTTP_" + str(exc.code), 502) from None
+        except (urllib.error.URLError, TimeoutError, ValueError):
+            raise ApiError("UPSTREAM_OFFLINE", 502) from None
+
+    def access_token(self, force=False):
+        with LOCK:
+            if not force and self.token and time.time() < self.expiry:
+                return self.token
+            result = self.request("/oauth2/token", form={
+                "grant_type": "client_credentials",
+                "client_id": self.config["client_id"],
+                "client_secret": self.config["client_secret"],
+            })
+            self.token = result.get("access_token")
+            if not self.token:
+                raise ApiError("AUTH_FAILED", 401)
+            self.expiry = time.time() + max(1, int(result.get("expires_in", 300)) - 60)
+            return self.token
+
+    def get(self, path, params):
+        token = self.access_token()
+        try:
+            data = self.request(path, params=params, auth=token)
+        except ApiError as exc:
+            if exc.code != "TOKEN_EXPIRED":
+                raise
+            with LOCK:
+                token = self.access_token(force=self.token == token)
+            data = self.request(path, params=params, auth=token)
+        if "result" not in data:
+            raise ApiError("FORMAT")
+        return data["result"]
+
+    def prices(self, symbols):
+        rows = self.get("/api/v1/prices", {"symbols": ",".join(symbols)})
+        if not isinstance(rows, list):
+            raise ApiError("FORMAT")
+        result = {}
+        for row in rows:
+            if row.get("currency") != "USD":
+                continue
+            try:
+                price = float(row["lastPrice"])
+                if price > 0:
+                    result[row["symbol"]] = {"price": price, "timestamp": row.get("timestamp")}
+            except (KeyError, TypeError, ValueError):
+                continue
+        return result
+
+    def candles(self, ticker, start):
+        prices, seen = {}, set()
+        before = None
+        # Inclusive pagination may repeat the boundary candle.
+        for _ in range(30):
+            params = {"symbol": ticker, "interval": "1d", "count": 200, "adjusted": "true"}
+            if before:
+                params["before"] = before
+            page = self.get("/api/v1/candles", params)
+            if not isinstance(page, dict) or not isinstance(page.get("candles"), list):
+                raise ApiError("FORMAT")
+            candles = page["candles"]
+            if not candles:
+                break
+            page_dates = []
+            for candle in candles:
+                day = str(candle.get("timestamp", ""))[:10]
+                if not DATE.fullmatch(day):
+                    continue
+                page_dates.append(day)
+                if candle.get("currency") == "USD":
+                    try:
+                        value = float(candle["closePrice"])
+                        if value > 0:
+                            prices[day] = value
+                    except (KeyError, TypeError, ValueError):
+                        continue
+            if page_dates and min(page_dates) <= start:
+                break
+            before = page.get("nextBefore")
+            if not before or before in seen:
+                break
+            seen.add(before)
+        else:
+            raise ApiError("HISTORY_TOO_LONG", 400)
+        if not prices:
+            raise ApiError("TICKER", 404)
+        return prices
+
+    def search(self, query):
+        query = query.casefold().strip()
+        if not query or len(query) > 100:
+            return []
+        # Cache catalog daily; search locally rather than request on every keystroke.
+        with LOCK:
+            if self.universe is None or time.time() - self.universe_at > 86400:
+                rows = []
+                for market in MARKETS:
+                    items = self.get("/api/v1/stocks/all", {"market": market, "status": "ACTIVE"})
+                    if not isinstance(items, list):
+                        raise ApiError("FORMAT")
+                    for item in items:
+                        row = {k: item.get(k) for k in ("symbol", "name", "securityType")}
+                        if row["symbol"] and row["name"]:
+                            row["market"] = market
+                            rows.append(row)
+                self.universe = rows
+                self.universe_at = time.time()
+            def score(row):
+                sym, name = row["symbol"].casefold(), row["name"].casefold()
+                if sym == query: return 0
+                if sym.startswith(query): return 1
+                if name.startswith(query): return 2
+                if query in sym or query in name: return 3
+                return 9
+            ranked = sorted(self.universe, key=score)
+            return [row for row in ranked if score(row) < 9][:8]
+
+
+class Handler(BaseHTTPRequestHandler):
+    toss = None
+
+    def log_message(self, *_):
+        pass  # No tokens, symbols or user data in access logs.
+
+    def allowed(self):
+        return (self.headers.get("Host") == f"{HOST}:{PORT}" and
+                self.headers.get("Origin") == ORIGIN)
+
+    def respond(self, status, payload=None):
+        body = b"" if payload is None else json.dumps(payload, ensure_ascii=False).encode()
+        self.send_response(status)
+        if self.allowed():
+            self.send_header("Access-Control-Allow-Origin", ORIGIN)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "X-Trading-Journal")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if body:
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    def do_OPTIONS(self):
+        self.respond(204 if self.allowed() else 403)
+
+    def do_GET(self):
+        # Loopback + exact Host and Origin + non-simple request header.
+        # No generic proxy, trade/portfolio endpoints or secret retrieval.
+        if not self.allowed() or self.headers.get("X-Trading-Journal") != "1":
+            return self.respond(403, {"error": "FORBIDDEN"})
+        req = urllib.parse.urlsplit(self.path)
+        params = urllib.parse.parse_qs(req.query)
+        one = lambda key, default="": params.get(key, [default])[0]
+        try:
+            if req.path == "/connect":
+                if not self.toss.prices(["AAPL"]):
+                    raise ApiError("NO_PRICE")
+                result = {"connected": True}
+            elif req.path == "/prices":
+                symbols = list(dict.fromkeys(symbol(x) for x in one("symbols").split(",")))
+                if len(symbols) > 200:
+                    raise ApiError("TOO_MANY_SYMBOLS", 400)
+                result = self.toss.prices(symbols)
+            elif req.path == "/candles":
+                start = one("start")
+                if not DATE.fullmatch(start):
+                    raise ApiError("INVALID_DATE", 400)
+                try:
+                    dt.date.fromisoformat(start)
+                except ValueError:
+                    raise ApiError("INVALID_DATE", 400) from None
+                result = self.toss.candles(symbol(one("symbol")), start)
+            elif req.path == "/search":
+                result = self.toss.search(one("q"))
+            else:
+                raise ApiError("NOT_FOUND", 404)
+            self.respond(200, {"result": result})
+        except ApiError as exc:
+            self.respond(exc.status, {"error": exc.code})
+        except Exception:
+            self.respond(500, {"error": "SERVER_ERROR"})
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--configure", action="store_true", help="re-enter Toss API credentials")
+    args = parser.parse_args()
+    try:
+        config = configure() if args.configure else config_read() or configure()
+        Handler.toss = Toss(config)
+        with ThreadingHTTPServer((HOST, PORT), Handler) as server:
+            server.daemon_threads = True
+            print(f"Trading Journal 서버 실행 중: http://{HOST}:{PORT}")
+            print(f"Chrome에서 {SITE} 접속 후 ‘토스 연결’을 누르세요.")
+            print("종료: Ctrl+C")
+            server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n서버 종료.")
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"실행 실패: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

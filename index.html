@@ -235,6 +235,7 @@
   </div>
   <div class="header-right">
     <button class="btn btn-ghost btn-sm" id="dataBtn">데이터</button>
+    <button class="btn btn-ghost btn-sm" id="tossConnectBtn" title="맥북 서버를 실행한 후 눌러주세요">토스 연결</button>
     <button class="btn btn-ghost btn-sm" id="apiKeyBtn">API 키</button>
     <button class="btn" id="addBtn">+ 새 종목</button>
   </div>
@@ -253,8 +254,8 @@
           <div class="chart-name" id="chName">아래에서 종목 카드를 클릭하세요</div>
         </div>
         <div class="chart-stats">
-          <div class="cs-item"><span class="cs-label">현재가</span><span class="cs-val" id="chCur">—</span></div>
-          <div class="cs-item"><span class="cs-label">평단 대비</span><span class="cs-val" id="chChg">—</span></div>
+          <div class="cs-item"><span class="cs-label" id="chCurLabel">현재가</span><span class="cs-val" id="chCur">—</span></div>
+          <div class="cs-item"><span class="cs-label" id="chChgLabel">평단 대비</span><span class="cs-val" id="chChg">—</span></div>
           <div class="cs-item"><span class="cs-label">보유일수</span><span class="cs-val" id="chDays">—</span></div>
         </div>
       </div>
@@ -282,7 +283,7 @@
 
 <footer class="footer">
   <span>데이터는 Supabase에 자동 동기화됩니다</span>
-  <span>v2.0</span>
+  <span>v2.1 · 토스 시세</span>
 </footer>
 
 <!-- 새 종목 등록 모달 -->
@@ -299,7 +300,7 @@
           <input type="text" id="searchInput" placeholder="예: AAPL, Tesla, Microsoft..." autocomplete="off" />
           <div class="search-drop" id="searchDrop"></div>
         </div>
-        <div class="alert alert-warn" id="searchHint" style="display:none;">종목 검색을 사용하려면 Finnhub API 키가 필요합니다.<br>아래에서 티커를 직접 입력할 수 있습니다.</div>
+        <div class="alert alert-warn" id="searchHint" style="display:none;">토스 연결을 먼저 눌러주세요.<br>아래에서 티커를 직접 입력할 수도 있습니다.</div>
       </div>
       <div class="fg">
         <div class="ff"><label>티커 <span class="req">*</span></label><input type="text" id="fTicker" placeholder="예: AAPL" style="text-transform:uppercase;" /></div>
@@ -338,16 +339,16 @@
       <button class="modal-x" data-close="fhKeyOverlay">×</button>
     </div>
     <div class="modal-body">
-      <p style="font-size:13px; color:var(--t2); margin-bottom:14px;">키는 이 브라우저에만 저장되며 외부로 전송되지 않습니다.</p>
+      <p style="font-size:13px; color:var(--t2); margin-bottom:14px;">Finnhub 키는 기존처럼 이 브라우저에 저장됩니다. 토스 API 비밀키는 맥북의 로컬 서버에만 저장하며 여기에 입력하지 않습니다.</p>
       <div class="ff" style="margin-bottom:14px;">
-        <label>Finnhub API 키 <span class="opt">종목 검색 · Fundamentals · Peers</span></label>
+        <label>Finnhub API 키 <span class="opt">Fundamentals · Peers</span></label>
         <p style="font-size:11px;color:var(--t3);margin:4px 0;"><a href="https://finnhub.io/register" target="_blank" rel="noopener" style="color:var(--info);">finnhub.io/register</a> 에서 무료 가입</p>
         <input type="text" id="fhKeyInput" placeholder="Finnhub 키 입력..." autocomplete="off" />
       </div>
       <div class="ff">
-        <label>Twelve Data API 키 <span class="opt">종가 차트 (일 800회)</span></label>
-        <p style="font-size:11px;color:var(--t3);margin:4px 0;"><a href="https://twelvedata.com/register" target="_blank" rel="noopener" style="color:var(--info);">twelvedata.com/register</a> 에서 무료 발급 · 4시간 지연 데이터</p>
-        <input type="text" id="tdKeyInput" placeholder="Twelve Data 키 입력..." autocomplete="off" />
+        <label>토스증권 API <span class="opt">종목 검색 · 현재가 · 일봉 차트</span></label>
+        <p style="font-size:12px;color:var(--t2);margin:4px 0;">맥북에서 로컬 서버를 실행하고 상단의 토스 연결을 누르세요.</p>
+        <a href="https://github.com/zieuns/trading-journal/blob/main/LOCAL_TOSS.md" target="_blank" rel="noopener" style="font-size:11px;color:var(--info);">맥북 서버 실행 방법</a>
       </div>
       <div class="form-actions">
         <button class="btn btn-ghost" data-close="fhKeyOverlay">취소</button>
@@ -446,7 +447,6 @@
 // ============================================================
 const STORE     = 'tj.positions.v2';
 const FH_STORE  = 'tj.finnhubKey';
-const TD_STORE  = 'tj.twelveKey';
 const SB_URL    = 'https://buxmgljyzdoltjnrulma.supabase.co';
 const SB_KEY    = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJ1eG1nbGp5emRvbHRqbnJ1bG1hIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzg2OTc5NzAsImV4cCI6MjA5NDI3Mzk3MH0.UPJ2zm0z-CqVK_LqMWUz1v34EAG6dKSS0-Isr55ZR1s';
 const SB_TABLE  = 'positions';
@@ -455,8 +455,6 @@ function loadLocal() { try { return JSON.parse(localStorage.getItem(STORE) || '[
 function saveLocal(arr) { localStorage.setItem(STORE, JSON.stringify(arr)); }
 function getFH() { return localStorage.getItem(FH_STORE) || ''; }
 function setFH(k) { if(k) localStorage.setItem(FH_STORE,k); else localStorage.removeItem(FH_STORE); }
-function getTD() { return localStorage.getItem(TD_STORE) || ''; }
-function setTD(k) { if(k) localStorage.setItem(TD_STORE,k); else localStorage.removeItem(TD_STORE); }
 
 function setSyncStatus(msg, color) {
   const el = document.getElementById('syncStatus');
@@ -550,7 +548,6 @@ async function initFromSupabase() {
   }
   render();
   resetChart();
-  if (!getFH() && !getTD()) document.getElementById('apiKeyBtn').click();
 }
 
 let positions = loadLocal();
@@ -596,14 +593,11 @@ document.querySelectorAll('.overlay').forEach(o => { o.addEventListener('click',
 // ============================================================
 document.getElementById('apiKeyBtn').onclick = () => {
   document.getElementById('fhKeyInput').value = getFH();
-  document.getElementById('tdKeyInput').value = getTD();
   openModal('fhKeyOverlay');
 };
 document.getElementById('fhKeySaveBtn').onclick = () => {
   setFH(document.getElementById('fhKeyInput').value.trim());
-  setTD(document.getElementById('tdKeyInput').value.trim());
   closeModal('fhKeyOverlay');
-  if (selectedId) loadChart(selectedId);
 };
 
 // ============================================================
@@ -788,28 +782,33 @@ searchInput.addEventListener('input', e => {
 });
 
 async function doSearch(q) {
-  const key = getFH();
-  if (!key) { document.getElementById('searchHint').style.display = 'block'; searchDrop.classList.remove('show'); return; }
+  if (!tossReady) { document.getElementById('searchHint').style.display = 'block'; searchDrop.classList.remove('show'); return; }
   document.getElementById('searchHint').style.display = 'none';
-  searchDrop.innerHTML = '<div class="search-msg">검색 중...</div>';
+  searchDrop.textContent = '검색 중...';
   searchDrop.classList.add('show');
   try {
-    const url = `https://finnhub.io/api/v1/search?q=${encodeURIComponent(q)}&token=${key}`;
-    const res = await fetch(url);
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const data = await res.json();
-    const items = (data.result || []).filter(r => (r.type === 'Common Stock' || r.type === 'ETP' || r.type === 'ETF') && !r.symbol.includes('.')).slice(0, 8);
-    if (items.length === 0) { searchDrop.innerHTML = '<div class="search-msg">결과 없음 · 직접 티커를 입력하세요</div>'; return; }
-    searchDrop.innerHTML = items.map(r => `<div class="sr-item" data-sym="${r.symbol}" data-desc="${(r.description||'').replace(/"/g,'&quot;')}"><span class="sym">${r.symbol}</span><span class="desc">${r.description||''}</span><span class="exch">${r.displaySymbol||''}</span></div>`).join('');
-    searchDrop.querySelectorAll('.sr-item').forEach(el => {
+    const items = await tossFetch('/search?q=' + encodeURIComponent(q));
+    if (searchInput.value.trim() !== q) return;
+    searchDrop.replaceChildren();
+    if (!items.length) { searchDrop.textContent = '결과 없음 · 직접 티커를 입력하세요'; return; }
+    for (const r of items) {
+      const el = document.createElement('div');
+      el.className = 'sr-item';
+      for (const [cls, value] of [['sym', r.symbol], ['desc', r.name], ['exch', r.market]]) {
+        const span = document.createElement('span');
+        span.className = cls;
+        span.textContent = value || '';
+        el.appendChild(span);
+      }
       el.onclick = () => {
-        document.getElementById('fTicker').value = el.dataset.sym;
-        document.getElementById('fName').value = el.dataset.desc;
+        document.getElementById('fTicker').value = r.symbol;
+        document.getElementById('fName').value = r.name || '';
         searchInput.value = '';
         searchDrop.classList.remove('show');
       };
-    });
-  } catch (err) { searchDrop.innerHTML = '<div class="search-msg">검색 실패: ' + err.message + '</div>'; }
+      searchDrop.appendChild(el);
+    }
+  } catch (err) { if (searchInput.value.trim() === q) searchDrop.textContent = '검색 실패: ' + tossError(err); }
 }
 document.addEventListener('click', e => { if (!e.target.closest('.search-wrap')) searchDrop.classList.remove('show'); });
 
@@ -1339,10 +1338,10 @@ document.getElementById('lotSaveBtn').onclick = () => {
 };
 
 // ============================================================
-// 차트 (Twelve Data)
+// 차트 (토스증권)
 // ============================================================
 let priceChart = null;
-const tdCache = {};
+const tossCandleCache = new Map();
 
 function showChartMsg(html, type) {
   document.getElementById('priceCanvas').style.display = 'none';
@@ -1364,38 +1363,81 @@ function resetChart() {
   if (priceChart) { priceChart.destroy(); priceChart = null; }
 }
 
-// Twelve Data /time_series
-async function fetchTD(symbol, baseDate) {
-  const cacheKey = symbol + '_' + (baseDate || 'recent');
-  if (tdCache[cacheKey]) return tdCache[cacheKey];
-  const key = getTD();
-  if (!key) throw new Error('NO_KEY');
-
-  // 매수일부터 오늘까지의 일수 계산 (벤치마크는 동일 기간)
-  let outputsize = 100;
-  if (baseDate) {
-    const days = Math.ceil((Date.now() - new Date(baseDate).getTime()) / 86400000);
-    outputsize = Math.min(Math.max(days + 10, 30), 5000);
+// Local, read-only Toss Securities companion. No API credentials in the browser.
+const TOSS_URL = 'http://127.0.0.1:18787';
+let tossReady = false;
+let tossConnecting = false;
+function tossError(err) {
+  const messages = {
+    LOCAL_OFFLINE: '맥북 서버가 실행 중인지 확인하고 Chrome의 로컬 네트워크 접근을 허용하세요.',
+    AUTH_FAILED: '토스 Client ID / Client Secret을 확인하세요.',
+    IP_OR_PERMISSION: '토스 API 허용 IP 및 접근 권한을 확인하세요.',
+    NO_PRICE: '현재가 확인 실패 · 토스 API 권한을 확인하세요.',
+    RATE_LIMIT: '토스 API 호출 한도 초과 · 잠시 후 재시도하세요.',
+    TICKER: '종목 데이터가 없습니다 · 미국 주식 티커인지 확인하세요.',
+    UPSTREAM_OFFLINE: '토스 API 연결 실패 · 인터넷 연결을 확인하세요.',
+    TOKEN_EXPIRED: '토스 인증 토큰이 만료되었어요 · 다시 연결하세요.',
+    HISTORY_TOO_LONG: '요청한 차트 기간이 너무 깁니다.'
+  };
+  return messages[err.message] || '토스 데이터 조회 실패 (' + err.message.replace(/[^A-Z0-9_]/g, '') + ')';
+}
+async function tossFetch(path) {
+  let res;
+  try {
+    res = await fetch(TOSS_URL + path, {
+      mode: 'cors', targetAddressSpace: 'loopback',
+      headers: {'X-Trading-Journal': '1'}, cache: 'no-store'
+    });
+  } catch { throw new Error('LOCAL_OFFLINE'); }
+  let data;
+  try { data = await res.json(); } catch { throw new Error('FORMAT'); }
+  if (!res.ok || data.error) throw new Error(data.error || 'HTTP_' + res.status);
+  return data.result;
+}
+async function connectToss(manual = true) {
+  if (tossConnecting) return;
+  if (!manual) {
+    // Request browser permission only after an explicit button click.
+    let granted = false;
+    for (const name of ['loopback-network', 'local-network']) {
+      try { if ((await navigator.permissions.query({name})).state === 'granted') { granted = true; break; } }
+      catch {}
+    }
+    if (!granted) return;
   }
-
-  const url = `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(symbol)}&interval=1day&outputsize=${outputsize}&apikey=${key}`;
-  const res = await fetch(url);
-  if (!res.ok) throw new Error('HTTP ' + res.status);
-  const data = await res.json();
-
-  if (data.status === 'error') {
-    const msg = data.message || '';
-    if (msg.toLowerCase().includes('api credit') || msg.toLowerCase().includes('limit')) throw new Error('RATE_LIMIT');
-    if (msg.toLowerCase().includes('not found') || msg.toLowerCase().includes('symbol')) throw new Error('TICKER');
-    throw new Error(msg);
+  tossConnecting = true;
+  const btn = document.getElementById('tossConnectBtn');
+  btn.disabled = true;
+  btn.textContent = '토스 연결 중…';
+  try {
+    await tossFetch('/connect');
+    tossReady = true;
+    btn.textContent = '✓ 토스 연결됨';
+    btn.title = '클릭하면 시세를 새로고침합니다';
+    tossCandleCache.clear();
+    await loadAllLivePrices();
+    if (selectedId) await loadChart(selectedId);
+  } catch (err) {
+    tossReady = false;
+    btn.textContent = '토스 연결';
+    btn.title = tossError(err);
+    if (manual) alert(tossError(err));
+  } finally {
+    tossConnecting = false;
+    btn.disabled = false;
   }
-
-  if (!data.values || !Array.isArray(data.values)) throw new Error('FORMAT');
-
-  const result = {};
-  data.values.forEach(v => { result[v.datetime] = parseFloat(v.close); });
-  tdCache[cacheKey] = result;
-  return result;
+}
+document.getElementById('tossConnectBtn').onclick = () => connectToss();
+async function fetchTossCandles(symbol, baseDate) {
+  const key = symbol + '_' + baseDate;
+  const cached = tossCandleCache.get(key);
+  if (cached && Date.now() - cached.ts < 120000) return cached.data;
+  const data = await tossFetch('/candles?symbol=' + encodeURIComponent(symbol) + '&start=' + encodeURIComponent(baseDate));
+  tossCandleCache.set(key, {ts: Date.now(), data});
+  return data;
+}
+async function fetchTossPrices(symbols) {
+  return tossFetch('/prices?symbols=' + encodeURIComponent(symbols.join(',')));
 }
 
 async function loadChart(posId) {
@@ -1417,9 +1459,9 @@ async function loadChart(posId) {
   }
   document.getElementById('chartMeta').textContent = baseDate ? `${baseDate} 부터 · ${baseLabel}` : '';
 
-  if (!getTD()) {
-    showChartMsg('차트를 보려면 Twelve Data API 키가 필요합니다<br><a id="needTdKey">API 키 설정</a>', 'error');
-    document.getElementById('needTdKey')?.addEventListener('click', () => document.getElementById('apiKeyBtn').click());
+  if (!tossReady) {
+    showChartMsg('차트를 보려면 맥북 서버를 실행 후 <a id="needToss">토스 연결</a>을 눌러주세요.', 'error');
+    document.getElementById('needToss')?.addEventListener('click', () => connectToss());
     return;
   }
   if (!baseDate) { showChartMsg('매수일 또는 등록일 정보가 없습니다', 'error'); return; }
@@ -1427,22 +1469,18 @@ async function loadChart(posId) {
   showChartMsg('데이터 불러오는 중...', 'loading');
 
   try {
-    const stockData = await fetchTD(pos.ticker, baseDate);
-    let spyData = null, qqqData = null;
-    try { spyData = await fetchTD('SPY', baseDate); } catch(e) {}
-    try { qqqData = await fetchTD('QQQ', baseDate); } catch(e) {}
-    drawChart(pos, stockData, spyData, qqqData, baseDate, basePrice, baseLabel);
+    const stockData = await fetchTossCandles(pos.ticker, baseDate);
+    let spyData = null, qqqData = null, quote = null;
+    try { spyData = await fetchTossCandles('SPY', baseDate); } catch(e) {}
+    try { qqqData = await fetchTossCandles('QQQ', baseDate); } catch(e) {}
+    try { quote = (await fetchTossPrices([pos.ticker.toUpperCase()]))[pos.ticker.toUpperCase()] || null; } catch(e) {}
+    if (selectedId === posId) drawChart(pos, stockData, spyData, qqqData, baseDate, basePrice, baseLabel, quote);
   } catch (err) {
-    let msg = '데이터 조회 실패';
-    if (err.message === 'NO_KEY') msg = 'Twelve Data API 키가 필요합니다';
-    else if (err.message === 'RATE_LIMIT') msg = 'Twelve Data 호출 한도 초과<br>분당 8회 · 일 800회 제한';
-    else if (err.message === 'TICKER') msg = `"${pos.ticker}" 데이터 없음 · 미국 주식 티커인지 확인`;
-    else msg = '오류: ' + err.message;
-    showChartMsg(msg, 'error');
+    if (selectedId === posId) showChartMsg(tossError(err), 'error');
   }
 }
 
-function drawChart(pos, stockData, spyData, qqqData, baseDate, basePrice, baseLabel) {
+function drawChart(pos, stockData, spyData, qqqData, baseDate, basePrice, baseLabel, quote) {
   document.getElementById('chartMsg').style.display = 'none';
   const canvas = document.getElementById('priceCanvas');
   canvas.style.display = 'block';
@@ -1455,8 +1493,11 @@ function drawChart(pos, stockData, spyData, qqqData, baseDate, basePrice, baseLa
   const base = (basePrice && basePrice > 0) ? basePrice : stockClose[0];
   const stockReturn = stockClose.map(v => ((v - base) / base) * 100);
 
-  const curPrice = stockClose[stockClose.length - 1];
-  const curReturn = stockReturn[stockReturn.length - 1];
+  const curPrice = quote ? quote.price : stockClose[stockClose.length - 1];
+  const curReturn = ((curPrice - base) / base) * 100;
+  document.getElementById('chCurLabel').textContent = quote ? '현재가' : '최근 종가';
+  document.getElementById('chCur').title = quote?.timestamp || allDates[allDates.length - 1];
+  document.getElementById('chChgLabel').textContent = baseLabel;
 
   document.getElementById('chCur').textContent = fmtUSD(curPrice);
   const chgEl = document.getElementById('chChg');
@@ -1464,7 +1505,7 @@ function drawChart(pos, stockData, spyData, qqqData, baseDate, basePrice, baseLa
   chgEl.className = 'cs-val ' + (curReturn > 0 ? 'up' : curReturn < 0 ? 'down' : '');
   document.getElementById('chDays').textContent = allDates.length + '일';
 
-  livePrices[pos.ticker] = { price: curPrice, ret: curReturn, baseLabel };
+  if (quote) livePrices[pos.ticker] = { price: curPrice, ret: curReturn, baseLabel, timestamp: quote.timestamp };
   render();
 
   const datasets = [{
@@ -1669,49 +1710,32 @@ function renderStats() {
 // 전체 종목 현재가 자동 로드 (앱 시작 시)
 // ============================================================
 async function loadAllLivePrices() {
-  if (!getTD()) return;
-  if (positions.length === 0) return;
-
-  setSyncStatus('↓ 시세 불러오는 중...', 'var(--info)');
+  if (!tossReady || !positions.length) return;
+  setSyncStatus('↓ 토스 시세 불러오는 중...', 'var(--info)');
+  const symbols = [...new Set(positions.map(p => p.ticker.toUpperCase()).filter(t => /^[A-Z0-9.\-]{1,20}$/.test(t)))];
   let loaded = 0;
-
-  for (const pos of positions) {
-    const s = summarize(pos);
-    let baseDate, basePrice;
-    if (pos.type === 'WATCH' || s.buyQty === 0) {
-      baseDate = (pos.createdAt||'').slice(0,10);
-      basePrice = pos.watchPrice;
-    } else {
-      baseDate = s.firstBuyDate;
-      basePrice = s.avgCost;
+  try {
+    const quotes = {};
+    for (let i = 0; i < symbols.length; i += 200) {
+      Object.assign(quotes, await fetchTossPrices(symbols.slice(i, i + 200)));
     }
-    if (!baseDate) continue;
-
-    try {
-      const stockData = await fetchTD(pos.ticker, baseDate);
-      const allDates = Object.keys(stockData).filter(d => d >= baseDate).sort();
-      if (allDates.length === 0) continue;
-      const stockClose = allDates.map(d => stockData[d]);
-      const base = (basePrice && basePrice > 0) ? basePrice : stockClose[0];
-      const curPrice = stockClose[stockClose.length - 1];
-      const curReturn = ((curPrice - base) / base) * 100;
-      const baseLabel = pos.type === 'WATCH' ? '관심가 대비' : '평단 대비';
-      livePrices[pos.ticker] = { price: curPrice, ret: curReturn, baseLabel };
+    for (const pos of positions) {
+      const quote = quotes[pos.ticker.toUpperCase()];
+      if (!quote) { delete livePrices[pos.ticker]; continue; }
+      const s = summarize(pos);
+      const watch = pos.type === 'WATCH' || s.buyQty === 0;
+      const base = watch ? pos.watchPrice : s.avgCost;
+      livePrices[pos.ticker] = {
+        price: quote.price, ret: base > 0 ? ((quote.price - base) / base) * 100 : null,
+        baseLabel: watch ? '관심가 대비' : '평단 대비', timestamp: quote.timestamp
+      };
       loaded++;
-      // 분당 8회 제한 대응: 종목마다 8초 대기
-      if (loaded < positions.length) await new Promise(r => setTimeout(r, 8000));
-    } catch(e) {
-      // 한도 초과나 실패 시 중단
-      if (e.message === 'RATE_LIMIT') break;
     }
-  }
-
-  render();
-  if (loaded > 0) {
-    setSyncStatus(`✓ ${loaded}개 시세 로드됨`, 'var(--up)');
-    setTimeout(() => setSyncStatus('', ''), 2500);
-  } else {
-    setSyncStatus('', '');
+    render();
+    setSyncStatus('✓ 토스 시세 ' + loaded + '개 로드됨', 'var(--up)');
+  } catch (e) {
+    setSyncStatus('⚠ ' + tossError(e), 'var(--warn)');
+    throw e;
   }
 }
 
@@ -1721,8 +1745,8 @@ async function loadAllLivePrices() {
 render();
 resetChart();
 initFromSupabase().then(() => {
-  // Supabase 로드 후 시세 자동 로드
-  setTimeout(loadAllLivePrices, 1500);
+  // 이미 브라우저 로컬 네트워크 권한이 허용된 경우만 자동 연결.
+  connectToss(false);
 });
 </script>
 </body>
