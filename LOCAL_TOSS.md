@@ -11,7 +11,7 @@
    python3 local_toss_server.py
    ```
 
-3. 발급받은 Client ID와 Client Secret을 입력합니다. Secret은 화면에 표시되지 않으며 맥북의 개인 설정 파일(파일 권한 600)에만 저장됩니다. GitHub나 브라우저에 업로드하지 마세요.
+3. 맥OS 입력창 두 개가 차례로 나타납니다. 발급받은 Client ID와 Client Secret을 입력합니다. Secret은 숨겨지고 토스 인증과 시세 조회가 성공한 뒤에만 맥북의 개인 설정 파일(파일 권한 600)에 저장됩니다. GitHub나 브라우저에 업로드하지 마세요.
 4. 터미널을 켜둔 상태로 [Trading Journal](https://zieuns.github.io/trading-journal/)을 Chrome에서 열고 **토스 연결**을 누릅니다.
 5. 브라우저가 로컬 네트워크 접근을 요청하면 허용합니다. '토스 연결됨'을 확인합니다.
 

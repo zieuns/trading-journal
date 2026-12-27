@@ -2,7 +2,6 @@
 """Loopback-only, read-only Toss Securities companion for zieuns/trading-journal."""
 import argparse
 import datetime as dt
-import getpass
 import json
 import os
 import re
@@ -46,17 +45,57 @@ def config_read():
     if CONFIG.exists():
         CONFIG.chmod(0o600)
         data = json.loads(CONFIG.read_text(encoding="utf-8"))
-        if data.get("client_id") and data.get("client_secret"):
+        if data.get("verified") is True and data.get("client_id") and data.get("client_secret"):
             return data
     return None
 
 
-def configure():
-    print("토스증권 API 설정 (비밀키는 입력 중 화면에 나타나지 않습니다)")
-    client_id = input("Client ID: ").strip()
-    secret = getpass.getpass("Client Secret: ").strip()
-    if not client_id or not secret:
-        raise RuntimeError("Client ID 및 Client Secret을 모두 입력해야 합니다.")
+def mac_dialog(prompt, default="", hidden=False):
+    # A standalone dialog avoids accidental queued terminal input.
+    # The secret is captured in memory only and displayed as masked characters.
+    try:
+        import tkinter as tk
+        from tkinter import simpledialog
+    except ImportError:
+        raise RuntimeError("맥OS 입력창을 열 수 없습니다. Python의 tkinter 모듈이 필요합니다.") from None
+    try:
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        options = {"parent": root, "initialvalue": default}
+        if hidden:
+            options["show"] = "*"
+        try:
+            value = simpledialog.askstring("Trading Journal · 토스 API", prompt, **options)
+        finally:
+            root.destroy()
+    except tk.TclError:
+        raise RuntimeError("맥OS 입력창을 열지 못했습니다. 설정을 저장하지 않았습니다.") from None
+    if value is None:
+        raise RuntimeError("입력을 취소했습니다. 설정을 저장하지 않았습니다.")
+    return value.strip()
+
+
+def verify_config(config):
+    toss = Toss(config)
+    toss.access_token()
+    if not toss.prices(["AAPL"]):
+        raise ApiError("NO_PRICE")
+    return toss
+
+
+def configure(client_id_default=""):
+    print("별도 맥OS 입력창에서 API 정보를 입력해 주세요.", flush=True)
+    client_id = mac_dialog("토스증권 Client ID를 입력하세요.", client_id_default)
+    if not re.fullmatch(r"tsck_live_[A-Za-z0-9_-]+", client_id):
+        raise RuntimeError("Client ID 형식이 올바르지 않습니다. 공백 없이 tsck_live_ 로 시작하는 전체 값을 입력하세요.")
+    secret = mac_dialog("토스증권 Client Secret을 입력하세요. 입력 내용은 별표로 표시됩니다.", hidden=True)
+    if not secret:
+        raise RuntimeError("Client Secret을 입력하지 않았습니다. 설정을 저장하지 않았습니다.")
+    config = {"client_id": client_id, "client_secret": secret, "verified": True}
+    print("토스 서버에서 인증 및 시세 조회를 확인 중입니다...", flush=True)
+    # Validate before writing any credentials. Invalid input never counts as success.
+    toss = verify_config(config)
     CONFIG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if CONFIG.is_symlink():
         raise RuntimeError("설정 파일이 심볼릭 링크입니다.")
@@ -64,13 +103,13 @@ def configure():
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"client_id": client_id, "client_secret": secret}, f)
+            json.dump(config, f)
         os.replace(tmp, CONFIG)
     finally:
         if tmp.exists():
             tmp.unlink()
-    print("설정이 맥북의 개인 설정 폴더에 저장되었습니다.")
-    return {"client_id": client_id, "client_secret": secret}
+    print("✓ 토스 인증 및 시세 조회 성공! 설정이 맥북에 저장되었습니다.", flush=True)
+    return toss
 
 
 class Toss:
@@ -97,6 +136,8 @@ class Toss:
             with urllib.request.urlopen(req, timeout=20) as response:
                 return json.load(response)
         except urllib.error.HTTPError as exc:
+            if exc.code == 400 and form:
+                raise ApiError("AUTH_FORMAT", 400) from None
             if exc.code == 401:
                 raise ApiError("AUTH_FAILED" if form else "TOKEN_EXPIRED", 401) from None
             if exc.code == 403:
@@ -295,10 +336,11 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--configure", action="store_true", help="re-enter Toss API credentials")
+    parser.add_argument("--client-id", default="", help="optional Client ID to prefill in the setup dialog (not the secret)")
     args = parser.parse_args()
     try:
-        config = configure() if args.configure else config_read() or configure()
-        Handler.toss = Toss(config)
+        config = None if args.configure else config_read()
+        Handler.toss = Toss(config) if config else configure(args.client_id)
         with ThreadingHTTPServer((HOST, PORT), Handler) as server:
             server.daemon_threads = True
             print(f"Trading Journal 서버 실행 중: http://{HOST}:{PORT}")
@@ -307,6 +349,17 @@ def main():
             server.serve_forever()
     except KeyboardInterrupt:
         print("\n서버 종료.")
+    except ApiError as exc:
+        messages = {
+            "AUTH_FORMAT": "토스 API 인증 요청이 거부되었습니다. Client ID와 Client Secret을 확인하세요.",
+            "AUTH_FAILED": "토스 인증 실패. Client ID와 Client Secret을 확인하세요.",
+            "IP_OR_PERMISSION": "토스 API 허용 IP 또는 시세 조회 권한을 확인하세요.",
+            "RATE_LIMIT": "토스 API 호출 제한입니다. 잠시 후 다시 시도하세요.",
+            "NO_PRICE": "인증 후 시세 조회에 실패했습니다.",
+            "UPSTREAM_OFFLINE": "토스 API에 연결하지 못했습니다. 인터넷 연결을 확인하세요.",
+        }
+        print("실행 실패: " + messages.get(exc.code, exc.code) + " (새 설정 저장 안 됨)", file=sys.stderr)
+        sys.exit(1)
     except (OSError, RuntimeError, ValueError) as exc:
         print(f"실행 실패: {exc}", file=sys.stderr)
         sys.exit(1)

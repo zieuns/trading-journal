@@ -1,5 +1,8 @@
 import unittest
-from unittest.mock import Mock
+import tempfile
+import json
+from pathlib import Path
+from unittest.mock import Mock, patch
 import local_toss_server as server
 
 class TossTest(unittest.TestCase):
@@ -39,6 +42,49 @@ class TossTest(unittest.TestCase):
             with self.assertRaises(server.ApiError):
                 server.symbol(bad)
         self.assertEqual(server.symbol("brk.b"),"BRK.B")
+
+class ConfigTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.config_path = Path(self.temp.name) / "private" / "toss.json"
+        self.config_patch = patch.object(server, "CONFIG", self.config_path)
+        self.config_patch.start()
+        self.addCleanup(self.config_patch.stop)
+
+    def test_empty_secret_never_saved(self):
+        with patch.object(server, "mac_dialog", side_effect=["tsck_live_fake", ""]), patch.object(server, "verify_config") as verify:
+            with self.assertRaises(RuntimeError):
+                server.configure()
+            self.assertFalse(self.config_path.exists())
+            verify.assert_not_called()
+
+    def test_invalid_id_never_prompts_secret(self):
+        with patch.object(server, "mac_dialog", return_value="tsck live fake") as dialog:
+            with self.assertRaises(RuntimeError):
+                server.configure()
+            self.assertEqual(dialog.call_count, 1)
+            self.assertFalse(self.config_path.exists())
+
+    def test_rejected_credentials_never_saved(self):
+        with patch.object(server, "mac_dialog", side_effect=["tsck_live_fake", "fake-secret"]), patch.object(server, "verify_config", side_effect=server.ApiError("AUTH_FAILED",401)):
+            with self.assertRaises(server.ApiError):
+                server.configure()
+            self.assertFalse(self.config_path.exists())
+
+    def test_only_verified_credentials_saved(self):
+        fake_client = Mock()
+        with patch.object(server, "mac_dialog", side_effect=["tsck_live_fake", "fake-secret"]), patch.object(server, "verify_config", return_value=fake_client):
+            self.assertIs(server.configure(), fake_client)
+            self.assertTrue(json.loads(self.config_path.read_text())["verified"])
+            self.assertEqual(self.config_path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(server.config_read()["client_id"], "tsck_live_fake")
+
+    def test_old_unverified_config_ignored(self):
+        self.config_path.parent.mkdir()
+        self.config_path.write_text(json.dumps({"client_id":"tsck_live_fake","client_secret":"fake-secret"}))
+        self.assertIsNone(server.config_read())
+
 
 class CorsTest(unittest.TestCase):
     def request(self, headers, path="/connect", method="GET"):
