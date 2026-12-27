@@ -5,7 +5,7 @@
 ## 처음 한 번
 
 1. 토스증권 WTS의 Open API 설정에서 이 맥북이 접속하는 인터넷 회선의 **공인 IP**를 허용 IP로 등록했는지 확인합니다.
-2. 맥북 터미널에서 이 저장소를 내려받은 폴더로 이동한 다음 아래 명령을 실행합니다. Python 3.9 이상이 필요하며 추가 패키지 설치는 필요하지 않습니다.
+2. 맥북 터미널에서 이 저장소를 내려받은 폴더로 이동한 다음 아래 명령을 실행합니다. Python 3.9 이상과 tkinter가 필요합니다. Python의 기본 SSL 인증서가 비어 있으면 certifi에 포함된 인증서 묶음을 사용합니다. 둘 다 없다면 macOS용 Python의 Install Certificates.command를 실행하세요.
 
    ```bash
    python3 local_toss_server.py

@@ -6,6 +6,8 @@ import json
 import os
 import re
 import stat
+import ssl
+import socket
 import sys
 import threading
 import time
@@ -79,6 +81,7 @@ def mac_dialog(prompt, default="", hidden=False):
 def verify_config(config):
     toss = Toss(config)
     toss.access_token()
+    print("✓ 인증 토큰 발급 성공. 시세 조회 확인 중...", flush=True)
     if not toss.prices(["AAPL"]):
         raise ApiError("NO_PRICE")
     return toss
@@ -112,6 +115,32 @@ def configure(client_id_default=""):
     return toss
 
 
+def tls_context():
+    """Use verified HTTPS with the platform CA bundle plus certifi when available."""
+    context = ssl.create_default_context()
+    try:
+        import certifi
+        context.load_verify_locations(cafile=certifi.where())
+    except (ImportError, OSError, ssl.SSLError):
+        # On installations without certifi, the OS/Python trust store may be enough.
+        pass
+    if not context.get_ca_certs():
+        raise ApiError("TLS_CA_MISSING")
+    return context
+
+
+def classify_connection_error(reason):
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        return ApiError("TLS_CERTIFICATE")
+    if isinstance(reason, ssl.SSLError):
+        return ApiError("TLS_ERROR")
+    if isinstance(reason, socket.gaierror):
+        return ApiError("DNS_ERROR")
+    if isinstance(reason, TimeoutError):
+        return ApiError("UPSTREAM_TIMEOUT")
+    return ApiError("UPSTREAM_OFFLINE")
+
+
 class Toss:
     def __init__(self, config):
         self.config = config
@@ -133,7 +162,7 @@ class Toss:
             headers["Authorization"] = "Bearer " + auth
         req = urllib.request.Request(url, data=data, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=20) as response:
+            with urllib.request.urlopen(req, timeout=20, context=tls_context()) as response:
                 return json.load(response)
         except urllib.error.HTTPError as exc:
             if exc.code == 400 and form:
@@ -147,8 +176,12 @@ class Toss:
             if exc.code == 404:
                 raise ApiError("TICKER", 404) from None
             raise ApiError("UPSTREAM_HTTP_" + str(exc.code), 502) from None
-        except (urllib.error.URLError, TimeoutError, ValueError):
-            raise ApiError("UPSTREAM_OFFLINE", 502) from None
+        except urllib.error.URLError as exc:
+            raise classify_connection_error(exc.reason) from None
+        except (ssl.SSLError, TimeoutError, socket.gaierror) as exc:
+            raise classify_connection_error(exc) from None
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            raise ApiError("UPSTREAM_RESPONSE_FORMAT", 502) from None
 
     def access_token(self, force=False):
         with LOCK:
@@ -356,7 +389,13 @@ def main():
             "IP_OR_PERMISSION": "토스 API 허용 IP 또는 시세 조회 권한을 확인하세요.",
             "RATE_LIMIT": "토스 API 호출 제한입니다. 잠시 후 다시 시도하세요.",
             "NO_PRICE": "인증 후 시세 조회에 실패했습니다.",
-            "UPSTREAM_OFFLINE": "토스 API에 연결하지 못했습니다. 인터넷 연결을 확인하세요.",
+            "UPSTREAM_OFFLINE": "토스 API 연결에 실패했습니다. 인터넷 또는 방화벽을 확인하세요.",
+            "TLS_CA_MISSING": "Python의 SSL 신뢰 인증서가 없습니다. Python Install Certificates.command를 실행해 주세요.",
+            "TLS_CERTIFICATE": "토스 서버의 SSL 인증서 검증에 실패했습니다. 인증서 설정을 확인하세요.",
+            "TLS_ERROR": "토스 서버와 SSL 연결을 수립하지 못했습니다.",
+            "DNS_ERROR": "토스 API 서버의 주소를 확인하지 못했습니다(DNS). 네트워크 연결을 확인하세요.",
+            "UPSTREAM_TIMEOUT": "토스 API 서버의 응답 시간이 초과됐습니다.",
+            "UPSTREAM_RESPONSE_FORMAT": "토스 API 응답이 예상한 JSON 형식이 아닙니다.",
         }
         print("실행 실패: " + messages.get(exc.code, exc.code) + " (새 설정 저장 안 됨)", file=sys.stderr)
         sys.exit(1)

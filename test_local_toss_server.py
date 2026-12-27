@@ -1,6 +1,8 @@
 import unittest
 import tempfile
 import json
+import ssl
+import socket
 from pathlib import Path
 from unittest.mock import Mock, patch
 import local_toss_server as server
@@ -36,6 +38,17 @@ class TossTest(unittest.TestCase):
         self.assertEqual(self.toss.access_token(),"fake-token")
         self.assertEqual(self.toss.access_token(),"fake-token")
         self.assertEqual(self.toss.request.call_count,1)
+
+    def test_connection_error_types(self):
+        self.assertEqual(server.classify_connection_error(ssl.SSLCertVerificationError()).code,"TLS_CERTIFICATE")
+        self.assertEqual(server.classify_connection_error(socket.gaierror()).code,"DNS_ERROR")
+        self.assertEqual(server.classify_connection_error(TimeoutError()).code,"UPSTREAM_TIMEOUT")
+
+    def test_tls_verification_never_disabled(self):
+        context = server.tls_context()
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
+        self.assertTrue(context.get_ca_certs())
 
     def test_symbol_validation(self):
         for bad in ["../../orders", "AAPL&foo=1", ""]:
