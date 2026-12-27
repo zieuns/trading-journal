@@ -14,8 +14,9 @@ class TossTest(unittest.TestCase):
     def test_price_currency_filter(self):
         self.toss.get = Mock(return_value=[
             {"symbol":"AAPL", "lastPrice":"200.10", "timestamp":"t", "currency":"USD"},
-            {"symbol":"005930", "lastPrice":"72000", "currency":"KRW"}])
-        self.assertEqual(self.toss.prices(["AAPL","005930"]), {"AAPL":{"price":200.10,"timestamp":"t"}})
+            {"symbol":"005930", "lastPrice":"72000", "currency":"KRW"},
+            {"symbol":"OTHER","lastPrice":"123","currency":"EUR"}])
+        self.assertEqual(self.toss.prices(["AAPL","005930","OTHER"]), {"AAPL":{"price":200.10,"timestamp":"t","currency":"USD"},"005930":{"price":72000,"timestamp":None,"currency":"KRW"}})
 
     def test_candles_inclusive_pagination(self):
         def row(day, value):
@@ -27,11 +28,18 @@ class TossTest(unittest.TestCase):
         self.assertEqual(self.toss.candles("AAPL", "2026-12-22"), {"2026-12-24":12,"2026-12-23":11,"2026-12-22":10})
         self.assertEqual(self.toss.get.call_args_list[1].args[1]["before"], "2026-12-23T00:00:00-05:00")
 
+    def test_krw_candles(self):
+        self.toss.get = Mock(return_value={"candles":[{"timestamp":"2026-12-24T00:00:00+09:00","closePrice":"72000","currency":"KRW"}],"nextBefore":None})
+        self.assertEqual(self.toss.candles("005930","2026-12-24","KRW"), {"2026-12-24":72000})
+        with self.assertRaises(server.ApiError):
+            self.toss.candles("005930","2026-12-24","USD")
+
     def test_search_catalog_cache(self):
-        self.toss.get = Mock(side_effect=[[{"symbol":"AAPL","name":"애플","securityType":"STOCK"}],[],[],[]])
+        self.toss.get = Mock(side_effect=[[],[{"symbol":"123456","name":"한국기업","securityType":"STOCK"}],[{"symbol":"AAPL","name":"애플","securityType":"STOCK"}],[],[],[]])
         self.assertEqual(self.toss.search("aap")[0]["symbol"],"AAPL")
         self.assertEqual(self.toss.search("애플")[0]["symbol"],"AAPL")
-        self.assertEqual(self.toss.get.call_count,4)
+        self.assertEqual(self.toss.search("한국기업")[0]["market"],"KOSDAQ")
+        self.assertEqual(self.toss.get.call_count,6)
 
     def test_token_cached(self):
         self.toss.request = Mock(return_value={"access_token":"fake-token","expires_in":86400})

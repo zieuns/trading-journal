@@ -3,6 +3,7 @@
 import argparse
 import datetime as dt
 import json
+import math
 import os
 import re
 import stat
@@ -23,7 +24,7 @@ ORIGIN = "https://zieuns.github.io"
 SITE = ORIGIN + "/trading-journal/"
 BASE = "https://openapi.tossinvest.com"
 CONFIG = Path.home() / ".config" / "trading-journal" / "toss.json"
-MARKETS = ("NASDAQ", "NYSE", "AMEX", "US_ETC")
+MARKETS = ("KOSPI", "KOSDAQ", "NASDAQ", "NYSE", "AMEX", "US_ETC")
 SYMBOL = re.compile(r"[A-Z0-9.\-]{1,20}")
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 LOCK = threading.RLock()
@@ -278,17 +279,18 @@ class Toss:
             raise ApiError("FORMAT")
         result = {}
         for row in rows:
-            if row.get("currency") != "USD":
+            currency = row.get("currency")
+            if currency not in ("USD", "KRW"):
                 continue
             try:
                 price = float(row["lastPrice"])
-                if price > 0:
-                    result[row["symbol"]] = {"price": price, "timestamp": row.get("timestamp")}
+                if price > 0 and math.isfinite(price):
+                    result[row["symbol"]] = {"price": price, "timestamp": row.get("timestamp"), "currency": currency}
             except (KeyError, TypeError, ValueError):
                 continue
         return result
 
-    def candles(self, ticker, start):
+    def candles(self, ticker, start, currency="USD"):
         prices, seen = {}, set()
         before = None
         # Inclusive pagination may repeat the boundary candle.
@@ -308,10 +310,10 @@ class Toss:
                 if not DATE.fullmatch(day):
                     continue
                 page_dates.append(day)
-                if candle.get("currency") == "USD":
+                if candle.get("currency") == currency:
                     try:
                         value = float(candle["closePrice"])
-                        if value > 0:
+                        if value > 0 and math.isfinite(value):
                             prices[day] = value
                     except (KeyError, TypeError, ValueError):
                         continue
@@ -414,7 +416,10 @@ class Handler(BaseHTTPRequestHandler):
                     dt.date.fromisoformat(start)
                 except ValueError:
                     raise ApiError("INVALID_DATE", 400) from None
-                result = self.toss.candles(symbol(one("symbol")), start)
+                currency = one("currency", "USD")
+                if currency not in ("USD", "KRW"):
+                    raise ApiError("INVALID_CURRENCY", 400)
+                result = self.toss.candles(symbol(one("symbol")), start, currency)
             elif req.path == "/search":
                 result = self.toss.search(one("q"))
             else:
