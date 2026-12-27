@@ -6,6 +6,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import ssl
 import socket
 import sys
@@ -53,29 +54,88 @@ def config_read():
 
 
 def mac_dialog(prompt, default="", hidden=False):
-    # A standalone dialog avoids accidental queued terminal input.
-    # The secret is captured in memory only and displayed as masked characters.
+    # Native macOS clipboard is read only when the user clicks Paste or presses a
+    # paste shortcut. Credentials are never echoed or put into subprocess arguments.
     try:
         import tkinter as tk
-        from tkinter import simpledialog
+        from tkinter import ttk
     except ImportError:
         raise RuntimeError("맥OS 입력창을 열 수 없습니다. Python의 tkinter 모듈이 필요합니다.") from None
+
+    result = None
     try:
         root = tk.Tk()
-        root.withdraw()
+        root.title("Trading Journal · 토스 API")
+        root.resizable(False, False)
         root.attributes("-topmost", True)
-        options = {"parent": root, "initialvalue": default}
-        if hidden:
-            options["show"] = "*"
+        frame = ttk.Frame(root, padding=20)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text=prompt, wraplength=425).pack(anchor="w", pady=(0, 12))
+        entry = ttk.Entry(frame, width=48, show="*" if hidden else "")
+        entry.pack(fill="x")
+        entry.insert(0, default)
+        status = tk.StringVar(value="토스 화면에서 값을 복사한 뒤 아래 붙여넣기 버튼을 누르세요.")
+        ttk.Label(frame, textvariable=status, wraplength=425).pack(anchor="w", pady=(9, 12))
+
+        def paste(event=None):
+            try:
+                clipboard = subprocess.run(
+                    ["/usr/bin/pbpaste"], capture_output=True, text=True,
+                    check=False, timeout=5
+                )
+                value = clipboard.stdout.strip()
+                if clipboard.returncode or not value:
+                    status.set("클립보드가 비어 있습니다. 토스 화면에서 먼저 복사해 주세요.")
+                    return "break"
+                entry.delete(0, "end")
+                entry.insert(0, value)
+                status.set("붙여넣기 완료. 값을 확인한 뒤 확인 버튼을 누르세요.")
+                entry.focus_set()
+            except (OSError, subprocess.TimeoutExpired, UnicodeError):
+                status.set("붙여넣기에 실패했습니다. 복사 버튼을 다시 누르고 재시도해 주세요.")
+            return "break"
+
+        def confirm(event=None):
+            nonlocal result
+            value = entry.get().strip()
+            if not value:
+                status.set("입력값이 비어 있습니다. 먼저 붙여넣어 주세요.")
+                return "break"
+            result = value
+            root.quit()
+            return "break"
+
+        def cancel(event=None):
+            root.quit()
+            return "break"
+
+        buttons = ttk.Frame(frame)
+        buttons.pack(fill="x")
+        ttk.Button(buttons, text="붙여넣기", command=paste).pack(side="left")
+        ttk.Button(buttons, text="확인", command=confirm).pack(side="right")
+        ttk.Button(buttons, text="취소", command=cancel).pack(side="right", padx=8)
+        entry.bind("<Command-v>", paste)
+        entry.bind("<Control-v>", paste)
+        entry.bind("<<Paste>>", paste)
+        root.bind("<Return>", confirm)
+        root.bind("<Escape>", cancel)
+        root.protocol("WM_DELETE_WINDOW", cancel)
+        root.update_idletasks()
+        x = (root.winfo_screenwidth() - root.winfo_width()) // 2
+        y = (root.winfo_screenheight() - root.winfo_height()) // 2
+        root.geometry(f"+{max(0, x)}+{max(0, y)}")
+        root.lift()
+        entry.focus_force()
+        entry.selection_range(0, "end")
         try:
-            value = simpledialog.askstring("Trading Journal · 토스 API", prompt, **options)
+            root.mainloop()
         finally:
             root.destroy()
     except tk.TclError:
         raise RuntimeError("맥OS 입력창을 열지 못했습니다. 설정을 저장하지 않았습니다.") from None
-    if value is None:
+    if result is None:
         raise RuntimeError("입력을 취소했습니다. 설정을 저장하지 않았습니다.")
-    return value.strip()
+    return result
 
 
 def verify_config(config):
