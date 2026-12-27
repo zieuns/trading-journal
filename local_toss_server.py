@@ -430,9 +430,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--configure", action="store_true", help="re-enter Toss API credentials")
     parser.add_argument("--client-id", default="", help="optional Client ID to prefill in the setup dialog (not the secret)")
+    parser.add_argument("--background", action="store_true", help="run without interactive setup for macOS LaunchAgent")
     args = parser.parse_args()
+    if args.background and (args.configure or args.client_id):
+        parser.error("--background cannot be combined with interactive setup")
     try:
         config = None if args.configure else config_read()
+        if args.background and not config:
+            print("인증 설정이 없습니다. 먼저 --configure로 직접 인증을 완료해 주세요.", flush=True)
+            return
         Handler.toss = Toss(config) if config else configure(args.client_id)
         with ThreadingHTTPServer((HOST, PORT), Handler) as server:
             server.daemon_threads = True

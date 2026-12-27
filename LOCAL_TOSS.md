@@ -34,3 +34,19 @@ python3 local_toss_server.py --configure
 - 주문, 계좌 조회, 출금 등의 기능은 구현하지 않았습니다. 토스 시세는 본인 용도로만 사용하세요.
 
 토스의 공식 [인증](https://developers.tossinvest.com/docs/auth), [시세](https://developers.tossinvest.com/docs/market-data), [종목 정보](https://developers.tossinvest.com/docs/stock-info) 문서를 참고했습니다.
+
+## 맥 로그인 시 자동 실행
+
+처음 한 번 기존 터미널 서버를 Control+C로 종료하고 다음 명령을 실행합니다.
+
+```bash
+python3 install_toss_autostart.py
+```
+
+LaunchAgent가 개인 Library 폴더에 등록되며, 서버 파일은 Application Support에 복사됩니다. 로그인 후 서버가 자동 실행되고 터미널을 닫아도 유지됩니다. 정상 인증된 기존 키를 사용하며 백그라운드에서는 키 입력창을 띄우지 않습니다. 현재 IP가 바뀌면 토스 설정에서 새로운 공인 IP를 허용해야 합니다.
+
+상태 확인: `python3 install_toss_autostart.py --status`
+
+자동 시작 해제: `python3 install_toss_autostart.py --uninstall`
+
+서버 코드를 갱신할 때 설치 명령을 다시 실행하면 새 버전으로 교체합니다. 기존 토스 인증 파일 및 투자 기록은 삭제하지 않습니다.
